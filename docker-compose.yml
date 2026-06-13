@@ -1,0 +1,23 @@
+# PX4 SITL + Gazebo + browser 3D viewer + MAVSDK square-flight, all in one image.
+#
+#   docker compose up -d --build
+#   # then open in your browser:
+#   #   http://localhost:8080/vnc.html?autoconnect=true&resize=remote
+#   # watch the x500 quad take off, fly the square, and land.
+#
+#   docker compose logs -f      # PX4 startup + flight ("-- Landed" / "-- Done")
+#   docker compose down         # stop & remove
+#
+# Notes:
+#   * build: .        -> Dockerfile (FROM jonasvautherin/px4-gazebo-headless)
+#   * ports 8080      -> noVNC web viewer (the only port you need exposed)
+#   * tty: true       -> REQUIRED; without a TTY Gazebo never attaches and PX4 hangs
+services:
+  px4-mission:
+    build: .
+    image: px4-mavsdk-square:latest
+    container_name: px4-mission
+    tty: true
+    ports:
+      - "8080:8080"   # browser 3D viewer (noVNC)
+    restart: "no"

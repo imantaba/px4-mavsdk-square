@@ -1,96 +1,135 @@
-# PX4 SITL + MAVSDK square-flight demo
+# PX4 SITL + MAVSDK square-flight demo (with browser 3D view)
 
-Spin up a simulated PX4 drone in Docker (PX4 SITL + Gazebo, headless) and fly it
-through a square with a small MAVSDK Python script.
-
-## Components
-
-- **Docker image**: `jonasvautherin/px4-gazebo-headless` — PX4 SITL + Gazebo with
-  no GUI, and it auto-forwards the MAVLink UDP endpoints to the host so MAVSDK can
-  connect from outside the container.
-- **`square_flight.py`**: MAVSDK script — connect → arm → take off → fly a 10 m
-  square (Offboard / NED setpoints) → land.
-- **`venv/`**: local virtualenv with `mavsdk` installed.
-
-## 1. Start the simulator
+## Quick start — one command, watch it in your browser
 
 ```bash
-docker run --rm -it --network host jonasvautherin/px4-gazebo-headless:latest 127.0.0.1
+docker compose up -d --build
 ```
 
-Two arguments matter — both cost us a debugging session, so don't drop them:
+Then open this in your browser and watch the drone fly:
 
-- **`127.0.0.1` (the trailing arg)** — the host IP PX4 should send its MAVLink to.
-  Without it the image uses a stale baked-in default (`172.24.48.129`), so PX4
-  happily streams telemetry to an address that doesn't exist here and MAVSDK
-  never connects. With `--network host`, the correct target is loopback.
-- **`-it` (or at least `-t`)** — a TTY must be allocated. Run detached without it
-  (`docker run -d` alone) and Gazebo never attaches to PX4: no sensors, no EKF,
-  and it hangs forever without ever reaching "Ready for takeoff".
+```
+http://localhost:8080/vnc.html?autoconnect=true&resize=remote
+```
 
-`--network host` keeps all MAVLink on loopback, which also sidesteps any
-system-wide TUN/VPN proxy (e.g. Throne) — loopback traffic never enters the
-tunnel. See Notes.
+That's it. The container starts PX4 + Gazebo, streams the 3D world to your
+browser over noVNC, and automatically flies the x500 quad: **take off → 10 m
+square → land**. Follow the flight log with `docker compose logs -f` (watch for
+`-- Landed` / `-- Done`). Stop everything with `docker compose down`.
 
-Leave it running in one terminal; run the script from another. The first start
-takes ~30-60 s while Gazebo initialises.
+> First `up` takes a few minutes (it builds the image, then Gazebo initialises
+> ~30–60 s before the flight begins). The 3D view is software-rendered, so it's
+> smooth-ish, not GPU-fast — fine for watching.
 
-To run it detached instead (handy for scripted/headless use):
+---
+
+## What's in the box
+
+Everything runs in a **single container** built from
+`jonasvautherin/px4-gazebo-headless`:
+
+```
+            docker compose up -d --build
+                        │
+                        ▼
+        ┌───────────────────────────────┐
+        │        px4-mission             │
+        │                                │
+        │  PX4 SITL + Gazebo server      │  (foreground — keeps the TTY)
+        │            │                   │
+        │            ▼                   │
+        │  gz sim -g  (3D GUI on :99)    │
+        │            │                   │
+        │            ▼                   │
+        │  x11vnc ──► websockify/noVNC   │  ──► port 8080
+        │                                │
+        │  square_flight.py (MAVSDK)     │  (background — arms & flies)
+        └───────────────────────────────┘
+                        │
+                        ▼
+        browser → http://localhost:8080/vnc.html
+```
+
+| File                | Role |
+| ------------------- | ---- |
+| `docker-compose.yml`| One-command orchestration: `build: .`, publishes port `8080`, `tty: true`. |
+| `Dockerfile`        | `FROM jonasvautherin/px4-gazebo-headless`; adds `mavsdk`, `x11vnc`, `websockify`, `novnc`, `fluxbox`; copies the code in. |
+| `run_mission.sh`    | Container entrypoint — runs the Gazebo server (foreground), the GUI/VNC/noVNC viewer, and the flight script together. |
+| `square_flight.py`  | MAVSDK script: connect → arm → take off → fly a 10 m square (Offboard/NED) → land. |
+| `healthcheck.py`    | Quick probe: connect and print health flags (look for `armable=True`) without flying. |
+
+## Tunables (top of `square_flight.py`)
+
+| Name          | Meaning                          | Default |
+| ------------- | -------------------------------- | ------- |
+| `CONNECTION`  | MAVSDK connection URL            | `udpin://0.0.0.0:14540` |
+| `TAKEOFF_ALT` | Hover altitude (m)               | `5.0`   |
+| `SIDE`        | Square side length (m)           | `10.0`  |
+| `SETTLE`      | Seconds to dwell at each corner  | `8.0`   |
+
+Edit, then `docker compose up -d --build` again to re-fly with new values.
+
+## How it works (the three things that bit us)
+
+1. **TTY is mandatory.** The base image runs `px4` in the foreground and needs a
+   controlling TTY, or Gazebo never attaches — no sensors, no EKF, and it hangs
+   forever. Hence `tty: true` in compose, and the flight script runs in the
+   *background* so it can't steal the TTY (`run_mission.sh` `exec`s PX4 in front).
+2. **MAVLink target IP.** The base entrypoint takes `[HOST_API] [HOST_QGC]`. We
+   pass `127.0.0.1 127.0.0.1`; without it the image uses a stale baked-in default
+   (`172.24.48.129`) and streams telemetry to an address that doesn't exist, so
+   MAVSDK never connects. Everything is in one container now, so loopback is correct.
+3. **Software GL.** The Gazebo GUI renders with `LIBGL_ALWAYS_SOFTWARE=1`
+   (llvmpipe), since there's no GPU in the container.
+
+## Flight details
+
+- The square is flown in the local **NED** frame, so `(0,0)` is the takeoff
+  point — it doesn't depend on the simulated GPS coordinates.
+- Expected flight log:
+  ```
+  -- Connected to vehicle
+  -- Position OK, ready to fly
+  -- Arming
+  -- Taking off to 5.0 m
+  -- Flying the square   (corner 0 … corner 4)
+  -- Landing
+  -- Landed
+  -- Done
+  ```
+
+## Run without the browser view (headless / scripted)
+
+If you just want the flight and no 3D GUI, run the base image directly and drive
+it with the script from a venv:
 
 ```bash
 docker run -d -t --name px4sitl --network host \
   jonasvautherin/px4-gazebo-headless:latest 127.0.0.1
-# confirm it's healthy:
-docker logs px4sitl 2>&1 | grep -E "Takeoff|home|Gazebo world is ready"
-```
-
-## 2. Fly the square
-
-```bash
-cd ~/git/px4
+python3 -m venv venv && ./venv/bin/pip install mavsdk
 ./venv/bin/python square_flight.py
 ```
 
-Expected output:
+(`--network host` keeps MAVLink on loopback, which also sidesteps any system-wide
+TUN/VPN proxy — loopback never enters the tunnel.)
 
-```
-Waiting for vehicle to connect...
--- Connected to vehicle
--- Position OK, ready to fly
--- Arming
--- Taking off to 5.0 m
--- Starting Offboard mode
--- Flying the square
-   corner 0 ... corner 4
--- Landing
--- Landed
--- Done
-```
+## Watch in QGroundControl instead of the browser
 
-## Tunables (top of `square_flight.py`)
+Run the headless container above with `--network host`; PX4 streams the GCS link
+to `127.0.0.1:14550`, so a QGroundControl on the same host auto-connects and
+shows the vehicle on a map with its flight trail.
 
-| Name          | Meaning                                   | Default |
-| ------------- | ----------------------------------------- | ------- |
-| `CONNECTION`  | MAVSDK connection URL                     | `udpin://0.0.0.0:14540` |
-| `TAKEOFF_ALT` | Hover altitude (m)                        | `5.0`   |
-| `SIDE`        | Square side length (m)                    | `10.0`  |
-| `SETTLE`      | Seconds to dwell at each corner           | `8.0`   |
+## Troubleshooting
 
-## Notes
-
-- The square is flown in the local **NED** frame, so `(0,0)` is the takeoff point —
-  it doesn't depend on the simulated GPS coordinates.
-- If MAVSDK can't connect, first verify PX4 packets actually reach the host:
+- **Browser shows nothing / can't connect:** give it ~60 s after `up` (Gazebo +
+  noVNC need to start). Check `docker compose logs` for the `[viewer]` line, and
+  that port 8080 is published (`docker compose ps`).
+- **MAVSDK can't connect:** verify PX4 packets reach the listener:
   ```bash
   python3 -c "import socket;s=socket.socket(2,2);s.bind(('0.0.0.0',14540));s.settimeout(8);print(s.recvfrom(2048)[1])"
   ```
-  A `('127.0.0.1', 145xx)` source means PX4 is talking to you (good); a timeout
-  means the target IP / `--network host` / `-t` setup is wrong (see step 1).
+  A `('127.0.0.1', 145xx)` source means PX4 is talking (good); a timeout means
+  the target IP / TTY setup is wrong (see *How it works*).
+- **`healthcheck.py` output looks empty when piped:** it's buffered — run with
+  `python -u` if you pipe through `tail`/`timeout`.
 - Older `mavsdk` releases want `udp://:14540` instead of `udpin://0.0.0.0:14540`.
-- **System-wide proxy in TUN mode (Throne, etc.):** harmless for this setup
-  because everything is on `127.0.0.1` and loopback never traverses the tunnel.
-  It *would* break a docker-bridge approach that sends MAVLink to a routable
-  private IP — the proxy can swallow that UDP. Stay on host-net + loopback.
-- `healthcheck.py` is a quick probe: connect and print health flags (look for
-  `armable=True`) without flying. Output is buffered, so run it with
-  `python -u` if you pipe it through `tail`/`timeout`.
