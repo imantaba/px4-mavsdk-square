@@ -20,6 +20,7 @@ waypoints here are PX4 NED (north axis). Pad B at Gazebo (0, PAD_DISTANCE)
 import asyncio
 
 from mavsdk import System
+from mavsdk.action import ActionError
 from mavsdk.offboard import OffboardError, PositionNedYaw
 
 # --- tunables ---------------------------------------------------------------
@@ -52,11 +53,30 @@ async def wait_until_connected(drone: System) -> None:
 
 
 async def wait_until_ready(drone: System) -> None:
-    print("Waiting for global position estimate (GPS lock + home set)...")
+    # Wait for position AND is_armable: PX4 only flips is_armable once every
+    # preflight check passes (heading/EKF yaw converged, GCS heartbeat seen).
+    # Arming before that returns COMMAND_DENIED, so we must not race it.
+    print("Waiting for global position + arm-readiness (preflight checks)...")
     async for health in drone.telemetry.health():
-        if health.is_global_position_ok and health.is_home_position_ok:
-            print("-- Position OK, ready to fly")
+        if (health.is_global_position_ok
+                and health.is_home_position_ok
+                and health.is_armable):
+            print("-- Position OK and vehicle armable, ready to fly")
             return
+
+
+async def arm_with_retry(drone: System, attempts: int = 10, delay: float = 2.0) -> None:
+    # Even after is_armable, a preflight check can briefly flap; retry transient
+    # COMMAND_DENIED instead of crashing the whole mission on the first denial.
+    for attempt in range(1, attempts + 1):
+        try:
+            await drone.action.arm()
+            return
+        except ActionError as error:
+            if attempt == attempts:
+                raise
+            print(f"-- Arm denied (attempt {attempt}/{attempts}): {error}; retrying in {delay:.0f}s")
+            await asyncio.sleep(delay)
 
 
 async def run() -> None:
@@ -67,7 +87,7 @@ async def run() -> None:
     await wait_until_ready(drone)
 
     print("-- Arming")
-    await drone.action.arm()
+    await arm_with_retry(drone)
 
     print(f"-- Taking off from Pad A to {CRUISE_ALT} m")
     await drone.action.set_takeoff_altitude(CRUISE_ALT)
