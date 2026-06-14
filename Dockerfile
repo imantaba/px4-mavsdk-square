@@ -17,7 +17,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /mission
-COPY square_flight.py healthcheck.py run_mission.sh ./
+COPY square_flight.py pad_flight.py healthcheck.py run_mission.sh ./
+COPY two_pads.sdf /root/px4/Tools/simulation/gz/worlds/two_pads.sdf
 RUN chmod +x run_mission.sh
 
 EXPOSE 8080
