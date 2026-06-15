@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Container entrypoint: run PX4+Gazebo, stream the 3D GUI to a browser, and fly.
+# Container entrypoint: run PX4+Gazebo (two_pads world), stream the 3D GUI to a
+# browser, and fly the pad-to-pad mission.
 #
 # Three things run together:
 #   1. PX4 + Gazebo *server* — FOREGROUND via the base image's entrypoint, so it
@@ -9,10 +10,14 @@
 #   3. The browser viewer — BACKGROUND: Gazebo GUI -> x11vnc -> noVNC on :8080.
 set -u
 
+# Spawn the x500 resting on top of Pad A (cylinder top = 2 m; +0.05 m settle).
+# Pose is Gazebo ENU "x,y,z,roll,pitch,yaw"; read by PX4's px4-rc.gzsim.
+export PX4_GZ_MODEL_POSE="0,0,2.05,0,0,0"
+
 # ── 1+2 deferred: launch flight in the background ──────────────────────────
 (
-  echo "[mission] waiting for PX4 to come up, then flying the square..."
-  python3 -u /mission/square_flight.py
+  echo "[mission] waiting for PX4 to come up, then flying pad-to-pad..."
+  python3 -u /mission/pad_flight.py
   echo "[mission] flight finished (rc=$?). Sim stays up; 'docker compose down' to stop."
 ) &
 
@@ -29,5 +34,5 @@ set -u
   echo "[viewer] 3D view: http://localhost:8080/vnc.html?autoconnect=true&resize=remote"
 ) &
 
-# ── 1: PX4 + Gazebo server in the FOREGROUND (IP_API=14540, IP_QGC=14550) ──
-exec /root/entrypoint.sh 127.0.0.1 127.0.0.1
+# ── 1: PX4 + Gazebo server in the FOREGROUND (world=two_pads, IPs=API,QGC) ──
+exec /root/entrypoint.sh -w two_pads 127.0.0.1 127.0.0.1
