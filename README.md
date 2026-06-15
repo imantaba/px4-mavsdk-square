@@ -136,6 +136,12 @@ shows the vehicle on a map with its flight trail.
 - **Browser shows nothing / can't connect:** give it ~60 s after `up` (Gazebo +
   noVNC need to start). Check `docker compose logs` for the `[viewer]` line, and
   that port 8080 is published (`docker compose ps`).
+- **The drone does one extra hop ~1 min after landing:** harmless. Once the
+  mission script exits, MAVSDK's auto-spawned `mavsdk_server` lingers briefly and
+  flushes buffered commands to PX4 during teardown, which triggers a single
+  spurious arm/takeoff/land. It happens once, then stops; the pad-to-pad mission
+  itself (`-- Landed on Pad B` / `-- Done`) is already complete. `docker compose
+  down` ends everything.
 - **MAVSDK can't connect:** verify PX4 packets reach the listener:
   ```bash
   python3 -c "import socket;s=socket.socket(2,2);s.bind(('0.0.0.0',14540));s.settimeout(8);print(s.recvfrom(2048)[1])"
